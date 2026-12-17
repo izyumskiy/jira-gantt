@@ -3804,12 +3804,12 @@ check("пиктограмма 💬 есть и на «По эпикам и лю�
     r2.querySelectorAll(".ai-bt.past").length >= 1 && r2.querySelector(".ai-bt").style.left === "0%" && r2.querySelector(".ai-flag.edge-right"));
   document.body.append(r1);
   flag.dispatchEvent(new MouseEvent("mouseenter"));
-  const preview = document.querySelector(".tip-ai");
+  const preview = document.querySelector(".tip-pin");
   flag.click();
-  const pinnedTip = document.querySelector(".tip-ai.pinned");
+  const pinnedTip = document.querySelector(".tip-pin.pinned");
   flag.dispatchEvent(new MouseEvent("mouseleave", { relatedTarget: document.body }));
   check("US-6: наведение — предпросмотр; щелчок по флажку закрепляет окно с «Копировать», уход мыши его не закрывает",
-    preview && !preview.classList.contains("pinned") && pinnedTip && pinnedTip.querySelector(".ai-copy") && document.querySelector(".tip-ai.pinned") === pinnedTip);
+    preview && !preview.classList.contains("pinned") && pinnedTip && pinnedTip.querySelector(".ai-copy") && document.querySelector(".tip-pin.pinned") === pinnedTip);
   gantt.closeTooltip();
   r1.remove();
   check("US-6: текст для копирования — объяснение, факторы, дата анализа",
@@ -4011,6 +4011,94 @@ check("пиктограмма 💬 есть и на «По эпикам и лю�
   check("US-13: после правки настройки БТ находится без новой выгрузки", l1[0].btDays === null && l2[0].btDays === 5 && (await acc13.seenStatuses()).includes("Business Test"), JSON.stringify([l1[0].btDays, l2[0].btDays]));
   const rep13 = acc13.customersReport([10, 20].map((d, i) => ({ key: `K-${i}`, customer: "x", customerName: "X", created: Date.now(), btDays: d, btNow: null, days: d, status: "Готово", statusCategory: "done", done: Date.now() })));
   check("US-13: заказчик — среднее и медиана бизнес-теста по эпикам", rep13[0].summary.btAvg === 15 && rep13[0].summary.btMedian === 15 && typeof cv.render === "function", JSON.stringify(rep13[0].summary));
+}
+
+// US-15. GitLab на «По людям»: выгрузка, сопоставление авторов, дни по неделям, место в роли.
+{
+  const gitlab = await import("../src/js/gitlab.js");
+  const orig = window.fetch;
+  const keep = { gitlabUrl: settings.get().gitlabUrl, gitlabToken: settings.get().gitlabToken };
+  await settings.save({ gitlabUrl: "https://git.test/", gitlabToken: "glpat-secret" });
+  const json = (o, status = 200) => new Response(JSON.stringify(o), { status });
+  const now = new Date(2026, 11, 16, 12).getTime(); // среда; окно — с понедельника 28.09.2026
+  const c = (id, day, name, email, parents = 1) => ({ id, authored_date: `${day}T23:30:00.000+03:00`, author_name: name, author_email: email, parent_ids: new Array(parents).fill("p") });
+  const filler = Array.from({ length: 98 }, (_, i) => c(`f${i}`, "2026-12-01", "Bot", "bot@ci"));
+  const main = [
+    c("a1", "2026-12-14", "ivan", "i.ivanov@co.ru"), c("a2", "2026-12-14", "ivan", "i.ivanov@co.ru"), c("a3", "2026-12-15", "ivan", "i.ivanov@co.ru"),
+    c("m1", "2026-12-16", "ivan", "i.ivanov@co.ru", 2), // слияние
+    c("o1", "2026-09-27", "ivan", "i.ivanov@co.ru"), // до окна
+    c("n1", "2026-09-28", "ivan", "12-I.Ivanov@users.noreply.git.test"),
+    c("b1", "2026-12-14", "Пётр Петров", "petya@home.ru"),
+    c("s1", "2026-12-10", "Сидор", "sid@home.ru"),
+    c("z1", "2026-12-10", "Анна Смирнова", "x@home.ru") // две Анны Смирновы — не угадываем
+  ];
+  const asked = [];
+  let deny = 0;
+  window.fetch = async (url, opt) => {
+    const u = new URL(url);
+    asked.push({ path: u.pathname, page: u.searchParams.get("page"), auth: opt.headers.Authorization });
+    if (deny) return json({ message: "x" }, deny);
+    if (u.pathname.endsWith("/projects")) return json([{ id: 1, path_with_namespace: "g/main", default_branch: "main" }, { id: 2, path_with_namespace: "g/fork", default_branch: "main" }, { id: 3, path_with_namespace: "g/closed", default_branch: "main" }, { id: 4, path_with_namespace: "g/empty", default_branch: null }]);
+    if (u.pathname.includes("/projects/1/")) return json(u.searchParams.get("page") === "1" ? [...filler, ...main.slice(0, 2)] : main.slice(2));
+    if (u.pathname.includes("/projects/2/")) return json(main.slice(0, 3));
+    if (u.pathname.includes("/projects/3/")) return json({}, 403);
+    if (u.pathname.endsWith("/merge_requests")) return json([{ author: { username: "sidorov", name: "Сидор" }, merged_at: "2026-12-10T10:00:00Z" }, { author: { username: "sidorov", name: "Сидор" }, merged_at: "2026-01-10T10:00:00Z" }]);
+    return json({}, 404);
+  };
+  const row = await gitlab.load({ now });
+  check("US-15: GitLab — вторая страница, токен в заголовке, пустой репозиторий не читается, закрытый — в списке",
+    asked.some((x) => x.path.includes("/projects/1/") && x.page === "2") && asked.every((x) => x.auth === "Bearer glpat-secret") && !asked.some((x) => x.path.includes("/projects/4/")) && row.failed.join() === "g/closed" && row.since === "2026-09-28", JSON.stringify([row.failed, row.since]));
+  const person = (displayName, login, role, status = "") => ({ name: normName(displayName), displayName, login, role, status });
+  const people = [person("Иванов Иван Иванович", "i.ivanov", "backend"), person("Петров Пётр Петрович", "p.petrov", "backend"), person("Сидоров Сидор", "sidorov", "backend"), person("Смирнова Анна Ивановна", "a1", "qa"), person("Смирнова Анна Петровна", "a2", "qa"), person("Уволенный Олег", "bot", "backend", "fired"), person("Тихий Тихон", "quiet", "analytic")];
+  const { byPerson, unmatched } = gitlab.activity(row, people);
+  const iv = byPerson.get(normName("Иванов Иван Иванович"));
+  check("US-15: дни, а не коммиты; без слияний, дублей форка и коммитов до окна", iv.days === 3 && iv.commits === 4 && iv.weeks.length === 12 && iv.weeks[0] === 1 && iv.weeks[11] === 2, JSON.stringify(iv));
+  check("US-15: репозитории с числом коммитов — в сумме все коммиты, форк коммиты не забирает",
+    iv.repos.map((r) => `${r.path}:${r.n}`).join() === "g/main:4" && iv.repos[0].url === "https://git.test/g/main", JSON.stringify(iv.repos));
+  const two = gitlab.activity({ ...row, authors: [{ email: "i.ivanov@co.ru", name: "i", days: { "2026-12-01": 3 }, repos: { "g/a": 1, "g/b": 2 } }, { email: "i.ivanov@home.ru", name: "i", days: { "2026-12-01": 4 }, repos: { "g/a": 4 } }] }, people).byPerson.get(normName("Иванов Иван Иванович"));
+  check("US-15: две почты одного человека складываются, больше коммитов — выше", two.repos.map((r) => `${r.path}:${r.n}`).join() === "g/a:5,g/b:2" && two.days === 1, JSON.stringify(two.repos));
+  const pe = byPerson.get(normName("Петров Пётр Петрович"));
+  const si = byPerson.get("сидоров сидор");
+  check("US-15: автор найден по словам имени и по имени учётной записи; MR — только влитые в окне", pe.days === 1 && si.days === 1 && si.mr === 1, JSON.stringify([pe, si]));
+  check("US-15: место в роли — поровну дней одно место, уволенный не в счёт", iv.place === 1 && iv.of === 3 && pe.place === 2 && si.place === 2 && byPerson.get("уволенный олег").place === 0);
+  check("US-15: тёзок не угадываем — автор в списке без пары; соответствие его привязывает",
+    unmatched.length === 1 && unmatched[0].email === "x@home.ru" && gitlab.activity(row, people, "x@home.ru = A1").byPerson.get("смирнова анна ивановна").days === 1);
+  check("US-15: без коммитов — без места", byPerson.get("тихий тихон").place === 0 && byPerson.get("тихий тихон").days === 0);
+  deny = 429;
+  let err = null;
+  await gitlab.load({ now }).catch((e) => (err = e));
+  check("US-15: сбой GitLab — ошибка, прежняя выгрузка цела", err && /429/.test(err.message) && (await gitlab.stored()).at === now);
+  check("US-15: токен не попадает в экспорт конфигурации", !JSON.stringify(await exportConfig()).includes("glpat-secret"));
+  await settings.save({ gitlabUrl: "https://other.test" });
+  check("US-15: адрес сменили — чужие данные не показываются", (await gitlab.stored()) === null);
+
+  const box = document.createElement("div");
+  document.body.append(box);
+  const gm = agg.buildModel({ issues, others: [], sprints, epics, boards, mode: "assignee" });
+  gantt.render(box, gm, { mode: "assignee", git: new Map([[normName("Petr"), iv]]) });
+  const stat = box.querySelectorAll(".git-stat");
+  check("US-15: в строке человека — 12 столбиков и «1 из 3»", stat.length === 1 && stat[0].querySelectorAll(".git-spark i").length === 12 && stat[0].querySelector(".git-place").textContent === "1 из 3", stat[0] && stat[0].textContent);
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  stat[0].dispatchEvent(new MouseEvent("mouseenter"));
+  const hoverTip = document.querySelector(".tip-pin");
+  stat[0].dispatchEvent(new MouseEvent("mouseleave"));
+  await wait(300);
+  check("US-15: наведение открывает окно без крестика, уход мыши его закрывает", hoverTip && !hoverTip.querySelector(".tip-close") && !document.querySelector(".tip-pin"));
+  stat[0].click();
+  stat[0].dispatchEvent(new MouseEvent("mouseleave"));
+  await wait(300);
+  const pin = document.querySelector(".tip-pin.pinned");
+  const link = pin && pin.querySelector(".git-repo a");
+  check("US-15: щелчок закрепляет окно, в нём репозиторий со ссылкой и числом коммитов", link && link.href === "https://git.test/g/main" && link.closest("tr").querySelector(".tp-num").textContent === "4", pin && pin.textContent);
+  pin.querySelector(".tip-close").click();
+  check("US-15: крестик закрывает закреплённое окно", !document.querySelector(".tip-pin"));
+  await dbm.metaSet("gitlabActivity", { ...row, format: undefined, url: "https://other.test" });
+  check("US-15: выгрузка прежнего формата не читается — загрузится заново", (await gitlab.stored()) === null);
+  gantt.render(box, gm, { mode: "assignee" });
+  check("US-15: GitLab не подключён — строки прежние", !box.querySelector(".git-stat"));
+  box.remove();
+  window.fetch = orig;
+  await settings.save(keep);
 }
 
 const total = document.createElement("div");

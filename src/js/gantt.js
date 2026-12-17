@@ -404,52 +404,63 @@ export function addDueLine(row, info, withFlag) {
   }
 }
 
+// Окно по наведению на node: мышь можно увести в само окно, щелчок по node закрепляет его — прокрутка,
+// выделение, кнопки, закрытие — ×, Esc или щелчок мимо. body() — содержимое, tools() — кнопки у ×.
+const LEAVE_MS = 200; // между node и окном — зазор, мышь должна успеть его пройти
+function pinnable(node, { title, body, tools = () => [], hint }) {
+  const pinned = () => !!tip && tip.classList.contains("pinned");
+  const leave = () => {
+    const box = tip;
+    setTimeout(() => {
+      if (box && tip === box && !pinned() && !box.matches(":hover") && !node.matches(":hover")) closeTooltip();
+    }, LEAVE_MS);
+  };
+  const show = (pin) => {
+    const box = el("div", "tooltip tip-pin" + (pin ? " pinned" : ""));
+    const head = el("div", "tip-head");
+    head.append(el("strong", null, title));
+    if (pin) {
+      const close = el("button", "tip-close", "×");
+      close.title = t("tip.close");
+      close.onclick = closeTooltip;
+      const bar = el("span", "tip-tools");
+      bar.append(...tools(), close);
+      head.append(bar);
+    }
+    box.append(head, body());
+    if (!pin) {
+      box.append(el("div", "muted small tip-pin-hint", hint));
+      box.onmouseleave = leave;
+    }
+    openPopover(box, node);
+  };
+  node.onmouseenter = () => {
+    if (!pinned()) show(false);
+  };
+  node.onmouseleave = leave;
+  node.onclick = (e) => {
+    e.stopPropagation();
+    show(true);
+  };
+}
+
 // AI-анализ (US-6): отметка P95 готовности и жёлтая штриховка бизнес-теста в строке эпика.
 // Штриховка — от P95 конца разработки (эпик в БТ — от даты входа) до P95 готовности. Лежит поверх
 // полос — накрывает и задачи-заглушки, — но пропускает щелчки: полосы остаются кликабельными.
-// Объяснение — по наведению на флажок 95% (мышь можно увести в окно); щелчок по флажку закрепляет
-// окно: прокрутка, выделение, «Копировать», закрытие — ×, Esc или щелчок мимо.
+// Объяснение — в окне по наведению на флажок 95%, щелчок его закрепляет (pinnable).
 export function addAiMarks(row, rec, model, lastSync) {
   const stale = isStale(rec, lastSync) ? " stale" : "";
   const done = rec.res.done.p95;
   const btSince = rec.factors.acceptance && rec.factors.acceptance.btSince;
   const from = btSince != null ? btSince : rec.res.dev.p95;
   const today = dayStart(new Date().toISOString());
-  const pinned = () => !!tip && tip.classList.contains("pinned");
-  const show = (node, pin) => {
-    const box = el("div", "tooltip tip-ai" + (pin ? " pinned" : ""));
-    const head = el("div", "tip-head");
-    head.append(el("strong", null, `${t("ai.title")} · ${rec.key}`));
-    if (pin) {
-      const close = el("button", "tip-close", "×");
-      close.title = t("tip.close");
-      close.onclick = closeTooltip;
-      const tools = el("span", "tip-tools");
-      tools.append(copyButton(rec, lastSync), close);
-      head.append(tools);
-    }
-    box.append(head, explanation(rec, lastSync));
-    if (!pin) {
-      box.append(el("div", "muted small ai-pin-hint", t("ai.pinHint")));
-      box.onmouseleave = (e) => {
-        if (!pinned() && !node.contains(e.relatedTarget)) closeTooltip();
-      };
-    }
-    openPopover(box, node);
-  };
-  const hover = (node) => {
-    node.onmouseenter = () => {
-      if (!pinned()) show(node, false);
-    };
-    // Уход мыши в само окно его не закрывает — текст можно дочитать и прокрутить.
-    node.onmouseleave = (e) => {
-      if (!pinned() && !(tip && tip.contains(e.relatedTarget))) closeTooltip();
-    };
-    node.onclick = (e) => {
-      e.stopPropagation();
-      show(node, true);
-    };
-  };
+  const hover = (node) =>
+    pinnable(node, {
+      title: `${t("ai.title")} · ${rec.key}`,
+      body: () => explanation(rec, lastSync),
+      tools: () => [copyButton(rec, lastSync)],
+      hint: t("ai.pinHint")
+    });
   const piece = (td, sec, a, b, cls) => {
     if (b <= a) return;
     const len = sec.end - sec.start;
@@ -710,6 +721,57 @@ export function setPriorityOrder(order) {
   prioOrder = order || [];
 }
 
+// Дни с коммитами по неделям и место среди людей той же роли (gitlab.activity). Без коммитов — прочерк:
+// не все работают в Git, последнее место им не ставим.
+// Щелчок или наведение — окно с числами и репозиториями.
+function gitStat(a, name) {
+  const btn = el("button", "git-stat");
+  btn.type = "button";
+  const spark = el("span", "git-spark");
+  if (a.days) {
+    for (const n of a.weeks) {
+      const bar = el("i", n ? "" : "zero");
+      bar.style.height = `${Math.max(8, Math.min(n, 5) * 20)}%`;
+      spark.append(bar);
+    }
+  }
+  const place = a.place ? t("git.place", { place: a.place, of: a.of }) : "—";
+  btn.append(spark, el("span", "git-place" + (a.place ? "" : " none"), place));
+  btn.setAttribute("aria-label", `GitLab · ${name} · ${place}`);
+  pinnable(btn, { title: `${name} · GitLab`, body: () => gitDetails(a), hint: t("git.pinHint") });
+  return btn;
+}
+
+function gitDetails(a) {
+  const box = el("div");
+  const rows = el("div", "tip-rows");
+  const line = (k, v) => {
+    const r = el("div", "tip-row");
+    r.append(el("span", "tip-k", k), el("span", "tip-v", String(v)));
+    rows.append(r);
+  };
+  if (a.place) line(t("git.placeIn", { role: t(`role.${a.role}`) }), t("git.place", { place: a.place, of: a.of }));
+  line(t("git.days", { weeks: a.weeks.length }), a.days);
+  if (a.days) line(t("git.weeks"), a.weeks.join(" · "));
+  line(t("git.commits"), a.commits);
+  line(t("git.mrs"), a.mr);
+  box.append(rows);
+  if (a.days && !a.role) box.append(el("div", "muted small", t("git.noRole")));
+  if (a.repos.length) {
+    box.append(el("div", "tip-sub", t("git.repos", { n: a.repos.length })));
+    const table = el("table", "tip-table");
+    for (const r of a.repos) {
+      const tr = el("tr");
+      const td = el("td", "git-repo");
+      td.append(maybeLink(r.path, r.url, "tip-link"));
+      tr.append(td, el("td", "tp-num", String(r.n)));
+      table.append(tr);
+    }
+    box.append(table);
+  }
+  return box;
+}
+
 export function render(container, model, opts) {
   setPriorityOrder(model.priorities);
   const { mode, profiles = [], highlightChild = "", onChildClick = null, personLoad = null } = opts;
@@ -815,6 +877,11 @@ export function render(container, model, opts) {
       name.append(role);
     }
     if (mode === "assignee" && g.key) name.append(compareButton(g.label, profile, profiles, personLoad));
+    const git = opts.git && g.key ? opts.git.get(normName(g.label)) : null;
+    if (git) {
+      name.classList.add("with-git");
+      name.append(gitStat(git, g.label));
+    }
     tr.append(name);
     for (const sec of model.columns) {
       const capacity = mode === "assignee" ? sprintCapacity(sec) : 0;

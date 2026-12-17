@@ -350,6 +350,30 @@
           </div>
         </div>
 
+        <!-- GitLab: дни с коммитами и место в роли на «По людям» -->
+        <div class="card">
+          <h3>GitLab</h3>
+          <small class="muted" data-i18n="set.gitHint"></small>
+          <label class="field">
+            <span data-i18n="set.gitUrl"></span>
+            <input id="gitlabUrl" type="text" placeholder="https://gitlab.company.local" />
+          </label>
+          <label class="field">
+            <span data-i18n="set.gitToken"></span>
+            <input id="gitlabToken" type="password" autocomplete="off" />
+            <small class="muted" data-i18n="set.gitTokenHint"></small>
+          </label>
+          <label class="field">
+            <span data-i18n="set.gitAliases"></span>
+            <textarea id="gitlabAliases" rows="2" placeholder="ivan@home.ru = i.ivanov"></textarea>
+            <small class="muted" data-i18n="set.gitAliasesHint"></small>
+          </label>
+          <div class="row">
+            <button id="btnGitlab" data-i18n="set.gitLoad"></button>
+            <span id="gitlabStatus" class="muted"></span>
+          </div>
+        </div>
+
         <div class="card">
           <h3 data-i18n="set.summary"></h3>
           <small class="muted" data-i18n="set.summaryHint"></small>

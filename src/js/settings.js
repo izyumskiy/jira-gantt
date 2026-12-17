@@ -56,6 +56,10 @@ export const DEFAULTS = {
   llmProvider: "chatgpt",
   llmKeys: {},
   llmModels: {},
+  // GitLab: дни с коммитами и место в роли на «По людям» (src/js/gitlab.js).
+  gitlabUrl: "",
+  gitlabToken: "",
+  gitlabAliases: "", // «почта = логин» построчно — для авторов, которых не удалось сопоставить
   calendarOff: [], // ручные нерабочие дни поверх производственного календаря (ГГГГ-ММ-ДД)
   calendarWork: [], // ручные рабочие дни поверх календаря
   boardId: "",
