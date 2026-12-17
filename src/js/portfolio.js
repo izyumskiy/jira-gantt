@@ -163,13 +163,13 @@ export function simulate({ epics, history, target, now, runs, rnd, redistribute,
     }
     devMs.push(dev);
     if (lastSlot) lastTeam.set(lastSlot.team, (lastTeam.get(lastSlot.team) || 0) + 1);
-    if (!pick) {
-      doneMs.push(dev);
-      continue;
+    let done = dev;
+    if (pick) {
+      // Срок приёмки × поправка LLM; эпик в БТ — не меньше прошедшего + 1 день.
+      const days = Math.max(Math.round(pick() * (t.btFactor || 1)), t.inBt != null ? (t.inBtElapsed || 0) + 1 : 1);
+      done = addWorkdays(dev, days, cal, sOff);
     }
-    // Срок приёмки × поправка LLM; эпик в БТ — не меньше прошедшего + 1 день.
-    const days = Math.max(Math.round(pick() * (t.btFactor || 1)), t.inBt != null ? (t.inBtElapsed || 0) + 1 : 1);
-    doneMs.push(addWorkdays(dev, days, cal, sOff));
+    doneMs.push(done);
   }
   return { devMs, doneMs, lastTeam, overflow, planWins };
 }

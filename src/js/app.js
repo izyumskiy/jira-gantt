@@ -23,6 +23,7 @@ import * as omg from "./omg.js";
 import * as xls from "./projectExport.js";
 import * as llm from "../llm/client.js";
 import * as customersView from "./customersView.js";
+import * as gitlab from "./gitlab.js";
 import { toHtml as markdownToHtml } from "./markdown.js";
 
 const $ = (sel) => document.querySelector(sel);
@@ -1473,6 +1474,12 @@ function epicMatchesFilter(epic, filter) {
   return epic.assigneeKey === filter;
 }
 
+// Активность в GitLab по людям плагина или null — GitLab не подключён или ещё не загружен.
+async function gitActivity({ issues, others, profiles }) {
+  const row = await gitlab.stored();
+  return row && { row, ...gitlab.activity(row, team.mergeProfiles(team.collectPeople(issues, others), profiles), settings.get().gitlabAliases) };
+}
+
 async function drawGantt(mode, container) {
   try {
     const [issues, others, sprints, epics, boards, profiles, tempo, priorities] = await Promise.all([
@@ -1575,6 +1582,13 @@ async function drawGantt(mode, container) {
     } else {
       applyEpicFilter(model);
       renderPeopleFilterNote();
+      const git = await gitActivity({ issues, others, profiles });
+      opts.git = git && git.byPerson;
+      // Раз в сутки — в фоне, не задерживая отрисовку.
+      gitlab
+        .maybeRefresh()
+        .then((fresh) => fresh && document.querySelector(".tab.active")?.dataset.tab === "people" && drawGantt("assignee", $("#page-people")))
+        .catch(fail);
       // у story points остатка нет — тогда пояснение не нужно
       $("#peopleEstNote").textContent = agg.isPoints() ? "" : t("people.estHint");
       opts.highlightChild = state.epicFilter ? state.epicFilter.key : "";
@@ -1791,6 +1805,10 @@ function fillSettingsForm() {
   showLlmFields();
   $("#calendarWork").value = (s.calendarWork || []).join("\n");
   renderCalendarStatus();
+  $("#gitlabUrl").value = s.gitlabUrl;
+  $("#gitlabToken").value = s.gitlabToken;
+  $("#gitlabAliases").value = s.gitlabAliases;
+  renderGitlabStatus().catch(() => {});
   $("#teamsList").value = (s.teams || []).join("\n");
   $("#lang").value = s.lang;
   renderBoards();
@@ -1953,6 +1971,9 @@ async function saveSettingsForm() {
     btHistoryMonths: Number($("#btHistoryMonths").value) > 0 ? Number($("#btHistoryMonths").value) : settings.DEFAULTS.btHistoryMonths,
     calendarWork: workcal.parseDates($("#calendarWork").value),
     ...llmFormValues(),
+    gitlabUrl: $("#gitlabUrl").value.trim(),
+    gitlabToken: $("#gitlabToken").value.trim(),
+    gitlabAliases: $("#gitlabAliases").value.trim(),
     teams: team.parseSystems($("#teamsList").value),
     fields: {
       plannedStart: $("#plannedStartField").value,
@@ -2009,6 +2030,48 @@ async function checkLlm() {
   } catch (e) {
     box.textContent = e && e.message ? e.message : String(e);
     box.className = "llm-err";
+  }
+}
+
+// GitLab: когда загружено, что не прочиталось и чьи коммиты ни с кем не сопоставлены.
+const GIT_UNMATCHED_SHOWN = 20;
+async function renderGitlabStatus() {
+  const [issues, others, profiles] = await Promise.all([db.all(db.STORES.issues), db.all(db.STORES.others), db.all(db.STORES.people)]);
+  const git = await gitActivity({ issues, others, profiles });
+  const box = $("#gitlabStatus");
+  box.className = "muted";
+  if (!git) {
+    box.textContent = t("git.none");
+    return;
+  }
+  const { row, unmatched } = git;
+  const list = unmatched.slice(0, GIT_UNMATCHED_SHOWN).map((a) => `${a.name} <${a.email}> — ${a.commits}`);
+  box.textContent = [
+    t("git.loaded", { at: new Date(row.at).toLocaleString(), n: row.projects }),
+    ...(row.failed.length ? [t("git.failed", { n: row.failed.length, list: row.failed.join(", ") })] : []),
+    ...(unmatched.length ? [t("git.unmatched", { n: unmatched.length }), ...list, ...(unmatched.length > list.length ? ["…"] : [])] : [])
+  ].join("\n");
+}
+
+async function loadGitlab() {
+  const box = $("#gitlabStatus");
+  $("#btnGitlab").disabled = true;
+  try {
+    // Разрешение — до сохранения: запрос показывается только сразу после щелчка.
+    const origin = settings.originOf($("#gitlabUrl").value.trim());
+    if (!origin || !$("#gitlabToken").value.trim()) throw new Error(t("git.notSet"));
+    if (!(await chrome.permissions.request({ origins: [`${origin}/*`] }))) throw new Error(t("git.noPermission"));
+    await saveSettingsForm();
+    box.className = "muted";
+    box.textContent = t("git.loading", { n: 0, total: "…" });
+    await gitlab.load({ onProgress: (n, total) => (box.textContent = t("git.loading", { n, total })) });
+    await renderGitlabStatus();
+    redrawActive(); // за время загрузки могли уйти на «По людям»
+  } catch (e) {
+    box.textContent = e && e.message ? e.message : String(e);
+    box.className = "llm-err";
+  } finally {
+    $("#btnGitlab").disabled = false;
   }
 }
 
@@ -2351,6 +2414,7 @@ async function boot() {
     showLlmFields();
   };
   $("#btnLlmCheck").onclick = () => checkLlm();
+  $("#btnGitlab").onclick = () => loadGitlab();
 
   // Предварительная конфигурация: файл → поля и системы → эпики (с выгрузкой) → сотрудники.
   const configLog = (line) => {

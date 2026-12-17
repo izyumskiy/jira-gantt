@@ -15,7 +15,21 @@ function summaryLine(sm) {
   if (sm.toDoneMedian != null) parts.push(t("cust.sumToDone", { median: sm.toDoneMedian }));
   if (sm.returned) parts.push(t("cust.sumReturned", { n: sm.returned }));
   if (sm.inBt) parts.push(t("cust.sumInBt", { n: sm.inBt, max: sm.inBtMax }));
+  if (sm.dueShiftsAvg != null) parts.push(t("cust.sumDue", { shifts: sm.dueShiftsAvg }));
+  if (sm.overrunMedian != null) parts.push(t("cust.sumOverrun", { days: sm.overrunMedian }));
   return parts.join(" · ");
+}
+
+// Срок исполнения: текущий; переносы — «↷ N», цепочка сроков — в подсказке.
+function dueCell(x) {
+  const dues = x.dues || [];
+  if (!dues.length) return el("td", "muted", "—");
+  const td = el("td", "cust-due", fmt(Date.parse(dues[dues.length - 1])));
+  if (x.dueShifts) {
+    td.append(el("span", "cust-shift", ` ↷${x.dueShifts}`));
+    td.title = t("cust.dueChain", { chain: dues.map((d) => fmt(Date.parse(d))).join(" → ") });
+  }
+  return td;
 }
 
 function btCell(x) {
@@ -36,13 +50,13 @@ function customerBlock(g) {
   box.append(head);
   const tbl = el("table", "cust-table");
   const hr = el("tr");
-  for (const k of ["key", "status", "summary", "started", "done", "bt", "toDone"]) hr.append(el("th", k === "bt" || k === "toDone" ? "num" : null, t(`cust.col.${k}`)));
+  for (const k of ["key", "status", "summary", "started", "due", "done", "bt", "toDone"]) hr.append(el("th", k === "bt" || k === "toDone" ? "num" : null, t(`cust.col.${k}`)));
   tbl.append(hr);
   for (const x of g.epics) {
     const tr = el("tr");
     const key = el("td", "cust-key");
     key.append(maybeLink(x.key, browseUrl(x.key), "tip-link"));
-    tr.append(key, el("td", "cust-status", x.status || "—"), el("td", "cust-title", x.summary), el("td", null, fmt(x.started)), el("td", null, fmt(x.done)), btCell(x), el("td", "num", num(x.days)));
+    tr.append(key, el("td", "cust-status", x.status || "—"), el("td", "cust-title", x.summary), el("td", null, fmt(x.started)), dueCell(x), el("td", null, fmt(x.done)), btCell(x), el("td", "num", num(x.days)));
     tbl.append(tr);
   }
   box.append(tbl);
