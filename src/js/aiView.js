@@ -68,10 +68,16 @@ export function factorLines(f) {
     lines.push(a.stubs.devEnd ? t("ai.fAccStubsTail", { dev: fmtDay(a.stubs.devEnd), to: fmtDay(a.stubs.to), days: a.stubs.days }) : t("ai.fAccStubs", { from: fmtDay(a.stubs.from), to: fmtDay(a.stubs.to), days: a.stubs.days }));
   }
   else if (a.noHistory) lines.push(t("ai.fAccGeneral", { customer: a.customer || t("dash") }));
-  else lines.push(t("ai.fAcc", { customer: a.customer, n: a.n, median: a.median, p95: a.p95, ret: a.returnRate }));
+  else {
+    lines.push(t("ai.fAcc", { customer: a.customer, n: a.n, median: a.median, p95: a.p95, ret: a.returnRate }));
+    if (a.outliers) lines.push(t("ai.fAccOutliers", { n: a.outliers, cap: a.cap }));
+  }
   if (a.btSince) lines.push(t("ai.fInBt", { since: fmtDay(a.btSince) }));
   if (a.factor) lines.push(t("ai.fBtFactor", { f: a.factor, reason: a.factorReason || t("dash") }));
   for (const x of a.absence || []) lines.push(t("ai.fAbsence", { from: x.from, to: x.to, reason: x.reason || t("dash") }));
+  const dh = f.dueHistory;
+  if (dh && dh.n) lines.push(t("ai.fDueHist", { shifts: dh.shifts, first: dh.firstDue ? fmtDay(Date.parse(dh.firstDue)) : t("dash"), due: dh.due ? fmtDay(Date.parse(dh.due)) : t("dash"), n: dh.n, k: dh.k, scope: t(`ai.dueScope.${dh.scope}`), p50: dh.p50, p85: dh.p85, again: dh.again, d50: dh.d50 ? fmtDay(dh.d50) : t("dash"), d85: dh.d85 ? fmtDay(dh.d85) : t("dash") }));
+  else if (dh) lines.push(t("ai.fDueShifts", { shifts: dh.shifts }));
   lines.push(t("ai.fCalendar", { n: f.holidays }));
   lines.push(t("ai.fSpread", { days: f.spread }));
   for (const n of f.notes || []) lines.push(t("ai.fNote", { text: n }));

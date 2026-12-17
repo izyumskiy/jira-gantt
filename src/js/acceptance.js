@@ -9,9 +9,9 @@ import { isDoneStatus, classify } from "./status.js";
 import { normName } from "./team.js";
 import { parseTypeList } from "./flow.js";
 
-// Хранится сырая история статусов (разбирается при чтении по текущим настройкам); прежние ключи
-// «acceptance» и «customers» хранили уже разобранные данные — формат другой.
-const META_KEY = "customersRaw";
+// Хранится сырая история статусов и сроков исполнения (разбирается при чтении по текущим настройкам);
+// прежние ключи «acceptance», «customers» и «customersRaw» — без истории сроков, формат другой.
+const META_KEY = "customersRaw2";
 const DAY = 86400000;
 
 // Название статуса для сравнения: без регистра, «ё», лишних и неразрывных пробелов, дефисов и
@@ -32,15 +32,28 @@ export function btStatuses(s) {
 //   включая возвраты на доработку; returned — был возврат.
 // shortcut: история изменений из поиска не дочитывается постранично — у эпика переходов статуса
 // немного; если Jira начнёт обрезать (больше 100 записей), дочитывать через /issue/{key}?expand=changelog.
+//   dues — цепочка сроков исполнения: первый назначенный → … → текущий (ГГГГ-ММ-ДД), dueShifts — переносов.
 export function parseEpic(issue, bt, reporterField = "reporter", now = Date.now()) {
   const f = issue.fields || {};
   const isBt = (name) => bt.includes(normStatus(name));
   const isDone = (name) => isDoneStatus(name, "");
   const moves = [];
+  const dueMoves = [];
   for (const h of (issue.changelog && issue.changelog.histories) || []) {
-    for (const it of h.items || []) if (it.field === "status") moves.push({ at: Date.parse(h.created), to: it.toString });
+    for (const it of h.items || []) {
+      if (it.field === "status") moves.push({ at: Date.parse(h.created), to: it.toString });
+      if (it.field === "duedate") dueMoves.push({ at: Date.parse(h.created), from: ymdOf(it.from || it.fromString), to: ymdOf(it.to || it.toString) });
+    }
   }
   moves.sort((a, b) => a.at - b.at);
+  dueMoves.sort((a, b) => a.at - b.at);
+  const dues = [];
+  for (const m of dueMoves) {
+    if (!dues.length && m.from) dues.push(m.from);
+    if (m.to && m.to !== dues[dues.length - 1]) dues.push(m.to);
+  }
+  const due = ymdOf(f.duedate);
+  if (due && due !== dues[dues.length - 1]) dues.push(due); // история обрезана или срок без истории
   let started = null;
   let doneAt = null;
   let start = null;
@@ -85,8 +98,44 @@ export function parseEpic(issue, bt, reporterField = "reporter", now = Date.now(
     start,
     end,
     returned,
-    days: end != null ? workcal.workdaysBetween(start, end) : null
+    days: end != null ? workcal.workdaysBetween(start, end) : null,
+    dues,
+    dueShifts: Math.max(0, dues.length - 1)
   };
+}
+
+// Дата из поля или истории Jira («2026-11-20», «2026-11-20 00:00:00.0») → «ГГГГ-ММ-ДД» или "".
+const ymdOf = (v) => (String(v || "").match(/\d{4}-\d{2}-\d{2}/) || [""])[0];
+// На сколько календарных дней «Готово» позже срока: в день срока — 0, назавтра — 1, раньше — минус.
+const daysAfter = (doneMs, ymd) => {
+  const d = new Date(doneMs);
+  d.setHours(0, 0, 0, 0);
+  return Math.round((d - Date.parse(`${ymd}T00:00:00`)) / DAY);
+};
+
+// История сроков (reference class forecasting): у готовых эпиков, срок которых переносили не меньше k
+// раз, — на сколько календарных дней «Готово» опоздало против k-го срока (минус — раньше) и была ли
+// после него ещё перенос. Свой заказчик — если таких эпиков не меньше min, иначе все; мало и так —
+// k уменьшается до 0 (все готовые эпики со сроком). Возвращает null, если и тогда меньше min.
+export function dueStats(items, customer, k = 0, min = 5) {
+  const pick = (list, kk) => list.filter((x) => x.done != null && x.dues && x.dues.length > kk);
+  for (let kk = k; kk >= 0; kk--) {
+    for (const scope of ["own", "all"]) {
+      const list = pick(scope === "own" ? items.filter((x) => x.customer === customer) : items, kk);
+      if (list.length < min) continue;
+      const residuals = list.map((x) => daysAfter(x.done, x.dues[kk])).sort((a, b) => a - b);
+      return {
+        k: kk,
+        scope,
+        n: list.length,
+        residuals,
+        p50: median(residuals),
+        p85: residuals[Math.min(residuals.length - 1, Math.floor(0.85 * residuals.length))],
+        again: Math.round((list.filter((x) => x.dues.length > kk + 1).length / list.length) * 100)
+      };
+    }
+  }
+  return null;
 }
 
 // Приёмка одного эпика: null, если эпик не был в БТ или ушёл из БТ и не дошёл до «Готово».
@@ -110,12 +159,18 @@ const slim = (i, reporterField) => {
     fields: {
       summary: f.summary || "",
       created: f.created || "",
+      duedate: f.duedate || "",
       status: { name: (f.status && f.status.name) || "", statusCategory: { key: (f.status && f.status.statusCategory && f.status.statusCategory.key) || "" } },
       [reporterField]: { displayName: rep.displayName || "", name: rep.name || "" }
     },
     changelog: {
       histories: ((i.changelog && i.changelog.histories) || [])
-        .map((h) => ({ created: h.created, items: (h.items || []).filter((it) => it.field === "status").map((it) => ({ field: "status", toString: it.toString })) }))
+        .map((h) => ({
+          created: h.created,
+          items: (h.items || [])
+            .filter((it) => it.field === "status" || it.field === "duedate")
+            .map((it) => (it.field === "status" ? { field: "status", toString: it.toString } : { field: "duedate", from: it.from || "", to: it.to || "", fromString: it.fromString || "", toString: it.toString || "" }))
+        }))
         .filter((h) => h.items.length)
     }
   };
@@ -129,7 +184,7 @@ export async function load({ force = false, now = Date.now(), onPage = null } = 
   if (force || !row || now - row.at >= DAY || row.reporterField !== reporterField) {
     const days = Math.max(365, Math.round((Number(s.btHistoryMonths) || 18) * 30.4));
     const jql = `issuetype = Epic AND updated >= -${days}d ORDER BY updated DESC`;
-    const issues = await jira.search(jql, ["summary", "status", "created", reporterField], onPage, ["changelog"], 50);
+    const issues = await jira.search(jql, ["summary", "status", "created", "duedate", reporterField], onPage, ["changelog"], 50);
     row = { at: now, reporterField, raw: issues.map((i) => slim(i, reporterField)) };
     await db.metaSet(META_KEY, row);
   }
@@ -140,7 +195,7 @@ export async function load({ force = false, now = Date.now(), onPage = null } = 
 export async function seenStatuses() {
   const row = await db.metaGet(META_KEY);
   const out = new Set();
-  for (const i of (row && row.raw) || []) for (const h of i.changelog.histories) for (const it of h.items) if (it.toString) out.add(it.toString);
+  for (const i of (row && row.raw) || []) for (const h of i.changelog.histories) for (const it of h.items) if (it.field === "status" && it.toString) out.add(it.toString);
   return [...out].sort((a, b) => a.localeCompare(b, "ru"));
 }
 
@@ -152,18 +207,36 @@ export async function loadedAt() {
 
 const percentile = (sorted, p) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length))] : null);
 
-// Статистика заказчика: его завершённые приёмки и общие (все заказчики).
+// Верхняя граница выбросов по Тьюки: Q3 + 1,5 × (Q3 − Q1). Меньше 4 значений — без границы.
+export function tukeyCap(list) {
+  if (list.length < 4) return Infinity;
+  const s = [...list].sort((a, b) => a - b);
+  const q1 = percentile(s, 25);
+  const q3 = percentile(s, 75);
+  return Math.ceil(q3 + 1.5 * (q3 - q1));
+}
+
+// Статистика заказчика: его завершённые приёмки и общие (все заказчики). Выбросы (дольше границы
+// Тьюки) считаются как граница: эпик, полгода простоявший в БТ, скорее отложен, чем принимался, —
+// без этого единичные такие эпики решают P95 срока.
 export function customerStats(items, customer) {
   const done = items.filter((x) => x.days != null);
   const own = done.filter((x) => x.customer === customer);
-  const sorted = own.map((x) => x.days).sort((a, b) => a - b);
+  const ownDays = own.map((x) => x.days);
+  const allDays = done.map((x) => x.days);
+  const cap = tukeyCap(ownDays);
+  const allCap = tukeyCap(allDays);
+  const capped = ownDays.map((d) => Math.min(d, cap));
+  const sorted = [...capped].sort((a, b) => a - b);
   return {
     n: own.length,
     median: percentile(sorted, 50),
     p95: percentile(sorted, 95),
     returnRate: own.length ? own.filter((x) => x.returned).length / own.length : null,
-    own: own.map((x) => x.days),
-    all: done.map((x) => x.days)
+    outliers: ownDays.filter((d) => d > cap).length,
+    cap: Number.isFinite(cap) ? cap : null,
+    own: capped,
+    all: allDays.map((d) => Math.min(d, allCap))
   };
 }
 
@@ -204,7 +277,10 @@ export function customersReport(items, now = Date.now()) {
         toDoneMedian: median(toDone),
         returned: g.epics.filter((x) => x.returned).length,
         inBt: now_.length,
-        inBtMax: now_.length ? Math.max(...now_.map((x) => x.btDays)) : null
+        inBtMax: now_.length ? Math.max(...now_.map((x) => x.btDays)) : null,
+        // Переносы срока: в среднем на эпик со сроком; опоздание готовых против первого срока (дни).
+        dueShiftsAvg: avg(g.epics.filter((x) => x.dues && x.dues.length).map((x) => x.dueShifts)),
+        overrunMedian: median(g.epics.filter((x) => x.done != null && x.dues && x.dues.length).map((x) => daysAfter(x.done, x.dues[0])).sort((a, b) => a - b))
       }
     });
   }

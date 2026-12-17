@@ -30,6 +30,10 @@ export function facts(f) {
         ? { ...f.acceptance.stubs, from: ymd(f.acceptance.stubs.from), to: ymd(f.acceptance.stubs.to), devEnd: f.acceptance.stubs.devEnd ? ymd(f.acceptance.stubs.devEnd) : null }
         : undefined
     },
+    // Переносы срока и опоздание похожих эпиков — справочно, в срок прогноза не входит.
+    due_history: f.dueHistory
+      ? { ...f.dueHistory, d50: f.dueHistory.d50 ? ymd(f.dueHistory.d50) : null, d85: f.dueHistory.d85 ? ymd(f.dueHistory.d85) : null, used_in_forecast: false }
+      : null,
     holidays_workdays: f.holidays,
     spread_days: f.spread,
     notes: f.notes || []
@@ -39,7 +43,8 @@ export function facts(f) {
 const PROMPT = (lang) => `Ты объясняешь менеджеру проекта, почему срок готовности эпика с вероятностью 95% именно такой.
 Ниже — факторы расчёта. Напиши 3–5 предложений на ${lang === "en" ? "английском" : "русском"} языке, начиная с главной
 причины. Используй только числа и даты из факторов, ничего не вычисляй и не округляй сам. Даты пиши как
-ДД.ММ.ГГГГ. Не пересказывай все факторы — только то, что двигает срок.
+ДД.ММ.ГГГГ. Не пересказывай все факторы — только то, что двигает срок. due_history в срок не входит:
+не называй его причиной срока, можно упомянуть как взгляд со стороны.
 Верни JSON-объект: {"text": "..."}.`;
 
 const DATE_RE = /\b(\d{4})-(\d{2})-(\d{2})\b|\b(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?\b/g;

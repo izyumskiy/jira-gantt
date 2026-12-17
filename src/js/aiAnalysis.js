@@ -229,6 +229,20 @@ export function buildInputs({ targetKey, epics, issues, flowRows, tempo = [], pr
     };
     tgt.plan = { tasks: tasks.map(({ end, len, pool }) => ({ end, len, pool })), pools, today };
   }
+  // История сроков (reference class): эпики заказчика (или все), срок которых переносили столько же
+  // раз, — на сколько «Готово» опоздало против того срока. В расчёт срока не входит — «взгляд снаружи»
+  // рядом с прогнозом: опоздания похожих эпиков в истории доходят до полугода и, подмешанные в прогоны,
+  // решали P95. Даты — текущий срок + опоздание тех похожих, кто к сегодняшнему дню ещё не был бы готов.
+  const own = accItems.find((x) => x.key === targetKey);
+  const shifts = own ? own.dueShifts : 0;
+  const dueMs = dueMsOf(target);
+  const hist = Number.isFinite(dueMs) ? acceptance.dueStats(accItems, customer, shifts) : null;
+  let dueHist = null;
+  if (hist) {
+    const ahead = hist.residuals.map((r) => dueMs + r * DAY).filter((ms) => ms >= new Date(today).setHours(0, 0, 0, 0));
+    const at = (p) => (ahead.length ? ahead[Math.min(ahead.length - 1, Math.floor(p * ahead.length))] : null);
+    dueHist = { ...hist, shifts, firstDue: own && own.dues.length ? own.dues[0] : target.dueDate, due: target.dueDate, d50: at(0.5), d85: at(0.85) };
+  }
   Object.assign(tgt, {
     inBt: btSince,
     inBtElapsed: btSince != null ? workcal.workdaysBetween(btSince, today) : 0,
@@ -249,7 +263,7 @@ export function buildInputs({ targetKey, epics, issues, flowRows, tempo = [], pr
       cal: workcal.current(),
       overrides: { calendarOff: s.calendarOff || [], calendarWork: s.calendarWork || [] }
     },
-    meta: { target, teams: tTeams, teamName, teamOf, history, remaining: tRemaining, stubs: tStubs, support: tSupport, left: tLeft, shareBeta: tShares, plan, acc: acc && acc.all.length ? acc : null, stubWindow: stubWin, customerName: target.reporterName || "", btSince, accEmpty: !accItems.length, adj }
+    meta: { target, teams: tTeams, teamName, teamOf, history, remaining: tRemaining, stubs: tStubs, support: tSupport, left: tLeft, shareBeta: tShares, plan, acc: acc && acc.all.length ? acc : null, stubWindow: stubWin, dueHist, dueShifts: shifts, customerName: target.reporterName || "", btSince, accEmpty: !accItems.length, adj }
   };
 }
 
@@ -291,7 +305,7 @@ export function buildFactors({ res, meta, flowRows, today = Date.now(), s }) {
     blockers: res.contributions.blockers,
     acceptance: {
       ...(acc
-        ? { customer: meta.customerName, n: acc.n, median: acc.median, p95: acc.p95, returnRate: acc.returnRate == null ? null : Math.round(acc.returnRate * 100), noHistory: acc.n === 0 }
+        ? { customer: meta.customerName, n: acc.n, median: acc.median, p95: acc.p95, returnRate: acc.returnRate == null ? null : Math.round(acc.returnRate * 100), noHistory: acc.n === 0, outliers: acc.outliers || 0, cap: acc.cap }
         : meta.stubWindow
           ? { customer: meta.customerName, stubs: { ...meta.stubWindow } }
           : { customer: meta.customerName, none: true }),
@@ -307,6 +321,12 @@ export function buildFactors({ res, meta, flowRows, today = Date.now(), s }) {
     blockerList: adj ? adj.blockers.map((b) => ({ epic: b.epic, people: b.people, sections: b.sectionNames, hours: Math.max(0, ...b.hours), weeks: Math.round(b.weeks * 10) / 10, p: Math.round(b.p * 100), reason: b.reason })) : [],
     llmStubs: adj ? adj.stubs.length : 0,
     notes: adj ? adj.notes : [],
+    // История сроков: переносы этого эпика и опоздание похожих против текущего срока.
+    dueHistory: meta.dueHist
+      ? { shifts: meta.dueHist.shifts, firstDue: meta.dueHist.firstDue, due: meta.dueHist.due, k: meta.dueHist.k, n: meta.dueHist.n, p50: meta.dueHist.p50, p85: meta.dueHist.p85, again: meta.dueHist.again, scope: meta.dueHist.scope, d50: meta.dueHist.d50, d85: meta.dueHist.d85 }
+      : meta.dueShifts
+        ? { shifts: meta.dueShifts, n: 0 }
+        : null,
     llmError: meta.llmError || ""
   };
 }
@@ -338,6 +358,7 @@ export function templateText(f) {
   else out.push(t("ai.tplAcc", { customer: a.customer, n: a.n, median: a.median, p95: a.p95, ret: a.returnRate }));
   if (a.factor) out.push(t("ai.tplBtFactor", { f: a.factor, reason: a.factorReason || t("dash") }));
   for (const x of a.absence || []) out.push(t("ai.tplAbsence", { from: x.from, to: x.to }));
+  if (f.dueHistory && f.dueHistory.n) out.push(t("ai.tplDueHist", { shifts: f.dueHistory.shifts, p50: f.dueHistory.p50, p85: f.dueHistory.p85, again: f.dueHistory.again }));
   if (f.holidays) out.push(t("ai.tplHolidays", { n: f.holidays }));
   out.push(t("ai.tplSpread", { days: f.spread }));
   return out.join(" ");

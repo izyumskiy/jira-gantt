@@ -3517,6 +3517,37 @@ check("пиктограмма 💬 есть и на «По эпикам и лю�
   check("US-10: эпик сейчас в БТ — по сегодня, не готов", e5.btNow != null && e5.btDays === 10 && e5.done === null);
   const e6 = acc.parseEpic(ep("A-6", "Новая", [], "Анна"), bt);
   check("US-10: эпик без движения — не начат, в БТ не был", e6.started === null && e6.btDays === null);
+
+  // US-14. История сроков исполнения (reference class): цепочка сроков, переносы, опоздание похожих.
+  const dueEp = (key, customer, dues, doneAt, fieldsDue = dues[dues.length - 1]) => ({
+    key,
+    fields: { status: { name: doneAt ? "Готово" : "В работе", statusCategory: { key: doneAt ? "done" : "indeterminate" } }, reporter: { displayName: customer }, duedate: fieldsDue },
+    changelog: {
+      histories: [
+        ...dues.map((d, i) => ({ created: `2026-0${i + 1}-01T10:00:00.000+0300`, items: [{ field: "duedate", from: i ? dues[i - 1] : "", to: d, toString: `${d} 00:00:00.0` }] })),
+        ...(doneAt ? [{ created: `${doneAt}T10:00:00.000+0300`, items: [{ field: "status", toString: "Готово" }] }] : [])
+      ]
+    }
+  });
+  const d1 = acc.parseEpic(dueEp("D-1", "Анна", ["2026-10-01", "2026-10-20"], "2026-10-25"), bt);
+  check("US-14: цепочка сроков из истории и число переносов", d1.dues.join() === "2026-10-01,2026-10-20" && d1.dueShifts === 1, JSON.stringify(d1.dues));
+  const d2 = acc.parseEpic({ ...dueEp("D-2", "Анна", ["2026-10-01"], null), changelog: { histories: [] } }, bt);
+  check("US-14: срок без истории — один срок, переносов нет", d2.dues.join() === "2026-10-01" && d2.dueShifts === 0);
+  const pool = [
+    ...[1, 2, 3, 4, 5].map((n) => acc.parseEpic(dueEp(`O-${n}`, "Анна", ["2026-09-01"], "2026-09-11"), bt)), // свой: +10 дн. к сроку
+    ...[1, 2, 3, 4, 5].map((n) => acc.parseEpic(dueEp(`A-${n}`, "Борис", ["2026-08-01", "2026-08-20"], "2026-08-24"), bt)) // чужие: перенос, затем +4
+  ];
+  const s0 = acc.dueStats(pool, normName("Анна"), 0);
+  const s1 = acc.dueStats(pool, normName("Анна"), 1);
+  check("US-14: без переносов — свои эпики: «Готово» на 10 дн. позже срока", s0 && s0.scope === "own" && s0.k === 0 && s0.p50 === 10 && s0.n === 5, JSON.stringify(s0 && { ...s0, residuals: undefined }));
+  check("US-14: один перенос — своих таких нет, берутся все: +4 дн. от второго срока, ещё переносов 0%",
+    s1 && s1.scope === "all" && s1.k === 1 && s1.p50 === 4 && s1.again === 0 && s1.n === 5, JSON.stringify(s1 && { ...s1, residuals: undefined }));
+  check("US-14: похожих меньше 5 — истории нет", acc.dueStats(pool.slice(0, 3), normName("Анна"), 0) === null);
+  const repDue = acc.customersReport(pool.map((x) => ({ ...x, created: Date.parse("2026-08-01") })), Date.parse("2026-10-01"));
+  const anna = repDue.find((g) => g.customer === normName("Анна"));
+  const boris = repDue.find((g) => g.customer === normName("Борис"));
+  check("US-14: сводка заказчика — переносов на эпик и опоздание против первого срока", anna.summary.dueShiftsAvg === 0 && anna.summary.overrunMedian === 10 && boris.summary.dueShiftsAvg === 1 && boris.summary.overrunMedian === 23,
+    JSON.stringify([anna.summary.overrunMedian, boris.summary.overrunMedian]));
   const withCreated = (x, d) => ({ ...x, created: Date.parse(d) });
   const rep = acc.customersReport([withCreated(e2, "2026-09-01"), withCreated(e5, "2026-09-01"), withCreated(e6, "2026-10-01"), withCreated({ ...e2, key: "OLD", done: Date.parse("2024-01-01") }, "2023-12-01")], nowBt);
   const petr = rep.find((g) => g.customer === normName("Пётр Петров"));
@@ -3532,8 +3563,14 @@ check("пиктограмма 💬 есть и на «По эпикам и лю�
   const pick1 = acc.acceptanceSampler(st1, { rnd });
   let hits = 0;
   for (let i = 0; i < 4000; i++) if (pick1() === 100) hits += 1;
-  const share = hits / 4000; // 0,25 своей + 0,75 × 1/100 общей ≈ 0,2575
-  check("US-3: одна своя приёмка весит 25%", Math.abs(share - 0.2575) < 0.03, share.toFixed(3));
+  const share = hits / 4000; // 0,25 своей; в общей 100 — выброс, срезан до границы Тьюки
+  check("US-3: одна своя приёмка весит 25%", Math.abs(share - 0.25) < 0.03, share.toFixed(3));
+  check("US-3: граница выбросов Тьюки — Q3 + 1,5 × IQR, меньше 4 значений — без границы",
+    acc.tukeyCap([1, 2, 3, 4, 5, 6, 7, 8]) === 13 && acc.tukeyCap([1, 2, 300]) === Infinity);
+  const longTail = [5, 6, 8, 8, 9, 10, 12, 156].map((days) => ({ customer: "ира", days, returned: false }));
+  const stTail = acc.customerStats(longTail, "ира");
+  check("US-3: приёмка 156 р.д. при медиане 8 — выброс, считается как граница",
+    stTail.outliers === 1 && stTail.cap < 30 && Math.max(...stTail.own) === stTail.cap && stTail.p95 === stTail.cap, JSON.stringify({ cap: stTail.cap, p95: stTail.p95 }));
   check("US-3: статистика заказчика — число, медиана, доля возвратов", st1.n === 1 && st1.median === 100 && st1.returnRate === 1);
   const st0 = acc.customerStats(others, "пётр");
   const pick0 = acc.acceptanceSampler(st0, { rnd });
@@ -3965,7 +4002,7 @@ check("пиктограмма 💬 есть и на «По эпикам и лю�
   const rawEpic = { key: "R-1", fields: { summary: "x", created: "2026-09-01T10:00:00.000+0300", status: { name: "Готово", statusCategory: { key: "done" } }, reporter: { displayName: "Анна" } },
     changelog: { histories: [{ created: "2026-10-01T10:00:00.000+0300", items: [{ field: "status", toString: "Business Test" }] }, { created: "2026-10-08T10:00:00.000+0300", items: [{ field: "status", toString: "Готово" }] }] } };
   const keepS = settings.get().btStatuses;
-  await dbm.metaSet("customersRaw", { at: Date.now(), reporterField: "reporter", raw: [rawEpic] });
+  await dbm.metaSet("customersRaw2", { at: Date.now(), reporterField: "reporter", raw: [rawEpic] });
   await settings.save({ btStatuses: "бизнес тест" });
   const l1 = await acc13.load();
   await settings.save({ btStatuses: "бизнес тест, business test" });

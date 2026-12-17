@@ -655,6 +655,8 @@ tr.biz-cust .part-target, tr.biz-cust .part-other { background: color-mix(in srg
 .cust-title { width: 50%; }
 .cust-now { color: #b65c00; font-weight: 600; }
 .cust-ret { color: var(--danger); }
+.cust-due { white-space: nowrap; }
+.cust-shift { color: var(--danger); font-weight: 600; cursor: help; }
 .llm-ok { color: var(--ok); }
 .llm-err { color: var(--danger); }
 .ai-adj { margin-top: 6px; }
